@@ -1,0 +1,42 @@
+<Project>
+	<!--
+		Shared build logic of the Honu.OData packages (Core, Xpo, EntityFrameworkCore): package
+		metadata and versioning from git tags (targets/version.targets). The sample and the tests
+		are not versioned or packed, so this lives under src/ only.
+
+		Versioning: own SemVer, one version for all packages (they are always released together).
+		The version comes from the nearest v* git tag (v1.0.0, v1.0.0-preview.1), see
+		targets/version.targets; there is no version number in the project files.
+		* Major: a breaking change of the Honu API, a new major of Microsoft.AspNetCore.OData
+		  (its types are part of the public API), dropping a target framework or a supported EF Core / XPO major.
+		* Minor: new features, a new target framework, support of a new EF Core / XPO version.
+		* Patch: fixes.
+		The version is NOT tied to the major of OData, .NET or EF Core / XPO.
+		Keep the compatibility table in README.md in step with this version.
+	-->
+	<Import Project="$(MSBuildThisFileDirectory)..\targets\default.targets" />
+
+	<PropertyGroup>
+		<!-- Symbols go to a separate .snupkg. -->
+		<IncludeSymbols>true</IncludeSymbols>
+		<SymbolPackageFormat>snupkg</SymbolPackageFormat>
+		<!-- Repository URL and commit in the package, taken from git by Source Link. -->
+		<PublishRepositoryUrl>true</PublishRepositoryUrl>
+
+		<!-- License and the README shown on nuget.org: the repository README is shared by all packages. -->
+		<PackageLicenseExpression>MIT</PackageLicenseExpression>
+		<PackageReadmeFile>README.md</PackageReadmeFile>
+		<!-- 128x128 PNG, the size nuget.org recommends; copy of brand/honu-base-small.png. -->
+		<PackageIcon>icon.png</PackageIcon>
+		<Authors>Jiří Šlachta</Authors>
+		<Copyright>Copyright (c) 2026 Jiří Šlachta</Copyright>
+		<!-- "Project website" on nuget.org; the tags make the packages findable in search. -->
+		<PackageProjectUrl>https://github.com/honu-dotnet/Honu.OData</PackageProjectUrl>
+		<PackageTags>odata;odata-v4;aspnetcore;rest;api;xpo;devexpress;efcore;entity-framework-core</PackageTags>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<None Include="$(RepoRoot)\README.md" Pack="true" PackagePath="\" Visible="false" />
+		<None Include="$(RepoRoot)\icon.png" Pack="true" PackagePath="\" Visible="false" />
+	</ItemGroup>
+</Project>

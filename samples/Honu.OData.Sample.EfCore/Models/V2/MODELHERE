@@ -1,0 +1,10 @@
+MODELHERE - Entity Framework Core model, version V2
+
+Generate the entity classes and their DbContext here (EntityBlueprint), namespace from appsettings.json
+(Models:V2:Namespace, currently Crm.V2; sub-namespaces are included).
+Everything in this folder may be overwritten by the generator.
+
+Program.cs publishes the (single) DbContext of this namespace as the OData service "v2" at odata/v2
+(connection string V2, default SQLite v2.db). The DbContext needs a constructor accepting DbContextOptions<TContext>;
+entity sets are named by its DbSet properties. While the folder holds no model, the service is skipped.
+Initial data: Data/V2DatabaseInitializer.cs (not overwritten by the generator).

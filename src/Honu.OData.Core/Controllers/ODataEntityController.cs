@@ -1,0 +1,599 @@
+using System.Linq.Expressions;
+using System.Reflection;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.OData.Deltas;
+using Microsoft.AspNetCore.OData.Extensions;
+using Microsoft.AspNetCore.OData.Query;
+using Microsoft.AspNetCore.OData.Results;
+using Microsoft.AspNetCore.OData.Routing.Controllers;
+using Microsoft.OData.Edm;
+using Microsoft.OData.ModelBuilder;
+using Microsoft.OData.UriParser;
+
+namespace Honu.OData.Controllers;
+
+/// <summary>
+/// Marker interface of Honu OData entity controllers.
+/// </summary>
+public interface IHonuODataController
+{
+    Type EntityType { get; }
+}
+
+/// <summary>
+/// Provider independent generic OData controller for one entity type. Providers (XPO, Entity Framework Core)
+/// implement the data access members; the HTTP/OData handling lives here.
+/// </summary>
+/// <remarks>
+/// <para>
+/// Keys are read from the OData path, not from action parameters, so single and composite keys work the same way.
+/// The controller serves every OData service that publishes <typeparamref name="TEntity"/>; the current one is
+/// resolved from the request's route prefix (<see cref="Service"/>).
+/// </para>
+/// Routes (relative to the service prefix), see <c>HonuODataRoutingConvention</c>:
+/// <code>
+/// GET    Set, Set/$count               Get
+/// GET    Set(key)                      GetByKey
+/// GET    Set(key)/Navigation           GetNavigation
+/// POST   Set                           Post
+/// PATCH  Set(key)                      Patch
+/// PUT    Set(key)                      Put
+/// DELETE Set(key)                      Delete
+/// POST   Set(key)/Navigation/$ref      CreateRef   (collection add / reference set; PUT too)
+/// DELETE Set(key)/Navigation/$ref      DeleteRef   (reference clear, or collection remove with $id=...)
+/// DELETE Set(key)/Navigation(k)/$ref   DeleteRef   (collection remove)
+/// </code>
+/// </remarks>
+public abstract class ODataEntityController<TEntity> : ODataController, IHonuODataController
+    where TEntity : class
+{
+    private HonuODataService? _service;
+
+    public Type EntityType => typeof(TEntity);
+
+    /// <summary>
+    /// The OData service serving the current request.
+    /// </summary>
+    protected HonuODataService Service
+        => _service ??= HttpContext.RequestServices.GetRequiredService<HonuODataServiceRegistry>()
+               .FindByRoutePrefix(Request.ODataFeature().RoutePrefix)
+           ?? throw new InvalidOperationException($"No OData service is registered for route prefix '{Request.ODataFeature().RoutePrefix}'.");
+
+    protected ODataEntitySetInfo EntitySet => Service.GetEntitySet(typeof(TEntity));
+
+    #region Provider members
+
+    /// <summary>
+    /// Base query of the entity set used for reads. Override to apply row level filters.
+    /// </summary>
+    protected abstract IQueryable<TEntity> CreateQuery();
+
+    /// <summary>
+    /// Loads an entity for modification (tracked by the provider).
+    /// </summary>
+    protected abstract Task<TEntity?> FindAsync(IReadOnlyDictionary<string, object?> key, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Loads a related entity of any published type for modification.
+    /// </summary>
+    protected abstract Task<object?> FindRelatedAsync(Type clrType, IReadOnlyDictionary<string, object?> key, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Creates a new entity of the given (possibly derived) type, tracked as new.
+    /// </summary>
+    protected abstract TEntity CreateEntity(Type clrType);
+
+    /// <summary>
+    /// Marks the entity as deleted.
+    /// </summary>
+    protected abstract void DeleteEntity(TEntity entity);
+
+    /// <summary>
+    /// Persists all changes.
+    /// </summary>
+    protected abstract Task SaveChangesAsync(CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Value of a navigation property: an entity (or null) or a collection (preferably <see cref="IQueryable"/>).
+    /// </summary>
+    protected abstract Task<object?> GetNavigationValueAsync(TEntity entity, IEdmNavigationProperty navigation, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Sets (or clears) a single-valued navigation property.
+    /// </summary>
+    protected abstract Task SetReferenceAsync(TEntity entity, IEdmNavigationProperty navigation, object? related, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Adds an entity to a collection navigation property.
+    /// </summary>
+    protected abstract Task AddToCollectionAsync(TEntity entity, IEdmNavigationProperty navigation, object related, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Removes an entity from a collection navigation property.
+    /// </summary>
+    protected abstract Task RemoveFromCollectionAsync(TEntity entity, IEdmNavigationProperty navigation, object related, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Whether the key of a new entity is generated by the store (then a key in the payload is ignored).
+    /// </summary>
+    protected virtual bool IsKeyGenerated(Type clrType) => false;
+
+    /// <summary>
+    /// Sets a structural (primitive, enum or complex) property value.
+    /// </summary>
+    protected virtual void SetPropertyValue(TEntity entity, PropertyInfo property, object? value) => property.SetValue(entity, value);
+
+    /// <summary>
+    /// Called before a new entity is saved.
+    /// </summary>
+    protected virtual Task OnCreatingAsync(TEntity entity, CancellationToken cancellationToken) => Task.CompletedTask;
+
+    /// <summary>
+    /// Called before a changed entity is saved.
+    /// </summary>
+    protected virtual Task OnUpdatingAsync(TEntity entity, CancellationToken cancellationToken) => Task.CompletedTask;
+
+    /// <summary>
+    /// Called before an entity is deleted.
+    /// </summary>
+    protected virtual Task OnDeletingAsync(TEntity entity, CancellationToken cancellationToken) => Task.CompletedTask;
+
+    #endregion
+
+    #region GET
+
+    [EnableQuery(HandleNullPropagation = HandleNullPropagationOption.False)]
+    public virtual IQueryable<TEntity> Get() => CreateQuery();
+
+    [EnableQuery(HandleNullPropagation = HandleNullPropagationOption.False)]
+    public virtual SingleResult<TEntity> GetByKey()
+        => SingleResult.Create(CreateQuery().Where(KeyPredicate<TEntity>(GetKey())));
+
+    [EnableQuery(HandleNullPropagation = HandleNullPropagationOption.False)]
+    public virtual async Task<IActionResult> GetNavigation(CancellationToken cancellationToken)
+    {
+        var segment = Request.ODataFeature().Path?.OfType<NavigationPropertySegment>().LastOrDefault();
+        if (segment == null)
+        {
+            return BadRequest("Navigation property segment is missing.");
+        }
+
+        var entity = await FindAsync(GetKey(), cancellationToken);
+        if (entity == null)
+        {
+            return NotFound();
+        }
+
+        object? value = await GetNavigationValueAsync(entity, segment.NavigationProperty, cancellationToken);
+
+        if (value is System.Collections.IEnumerable collection and not IQueryable)
+        {
+            value = Queryable.AsQueryable(collection);
+        }
+
+        return value == null ? NotFound() : Ok(value);
+    }
+
+    #endregion
+
+    #region POST, PATCH, PUT, DELETE
+
+    public virtual async Task<IActionResult> Post([FromBody] Delta<TEntity> delta, CancellationToken cancellationToken)
+    {
+        if (delta == null || !ModelState.IsValid)
+        {
+            return InvalidRequestBody();
+        }
+
+        var targetType = ResolveEntityType(delta.StructuredType);
+        if (targetType.IsAbstract)
+        {
+            return BadRequest($"Can not create an instance of abstract type {targetType.Name}. Use @odata.type.");
+        }
+
+        var entity = CreateEntity(targetType);
+
+        await ApplyDeltaAsync(entity, delta, delta.GetChangedPropertyNames(), isCreate: true, cancellationToken);
+        await OnCreatingAsync(entity, cancellationToken);
+        await SaveChangesAsync(cancellationToken);
+
+        return Created(entity);
+    }
+
+    public virtual async Task<IActionResult> Patch([FromBody] Delta<TEntity> delta, CancellationToken cancellationToken)
+    {
+        if (delta == null || !ModelState.IsValid)
+        {
+            return InvalidRequestBody();
+        }
+
+        var entity = await FindAsync(GetKey(), cancellationToken);
+        if (entity == null)
+        {
+            return NotFound();
+        }
+
+        await ApplyDeltaAsync(entity, delta, delta.GetChangedPropertyNames(), isCreate: false, cancellationToken);
+        await OnUpdatingAsync(entity, cancellationToken);
+        await SaveChangesAsync(cancellationToken);
+
+        return Updated(entity);
+    }
+
+    public virtual async Task<IActionResult> Put([FromBody] Delta<TEntity> delta, CancellationToken cancellationToken)
+    {
+        if (delta == null || !ModelState.IsValid)
+        {
+            return InvalidRequestBody();
+        }
+
+        var entity = await FindAsync(GetKey(), cancellationToken);
+        if (entity == null)
+        {
+            return NotFound();
+        }
+
+        // PUT replaces all structural values; unspecified ones get their default value
+        var edmType = Service.FindEdmType(entity.GetType());
+        var names = delta.GetChangedPropertyNames()
+            .Concat(delta.GetUnchangedPropertyNames().Where(n => edmType?.FindProperty(n) is IEdmStructuralProperty));
+
+        await ApplyDeltaAsync(entity, delta, names, isCreate: false, cancellationToken);
+        await OnUpdatingAsync(entity, cancellationToken);
+        await SaveChangesAsync(cancellationToken);
+
+        return Updated(entity);
+    }
+
+    public virtual async Task<IActionResult> Delete(CancellationToken cancellationToken)
+    {
+        var entity = await FindAsync(GetKey(), cancellationToken);
+        if (entity == null)
+        {
+            return NotFound();
+        }
+
+        await OnDeletingAsync(entity, cancellationToken);
+        DeleteEntity(entity);
+        await SaveChangesAsync(cancellationToken);
+
+        return NoContent();
+    }
+
+    /// <summary>
+    /// Copies values from the OData delta to the entity. Structural values (including complex values) are copied,
+    /// single-valued navigation values (nested object or <c>@odata.bind</c>) are resolved by key through
+    /// <see cref="FindRelatedAsync"/>. Collections are not modified - use $ref.
+    /// </summary>
+    protected virtual async Task ApplyDeltaAsync(TEntity entity, Delta<TEntity> delta, IEnumerable<string> propertyNames, bool isCreate, CancellationToken cancellationToken)
+    {
+        var clrType = entity.GetType();
+        var edmType = Service.FindEdmType(clrType) as IEdmEntityType
+            ?? throw new InvalidOperationException($"Type {clrType.FullName} is not part of the EDM model of service '{Service.Name}'.");
+        var keyNames = EntitySet.KeyProperties.Select(p => p.Name).ToHashSet();
+
+        foreach (var name in propertyNames.Distinct())
+        {
+            var edmProperty = edmType.FindProperty(name);
+            var property = clrType.GetProperty(name, BindingFlags.Public | BindingFlags.Instance);
+
+            if (edmProperty == null || !delta.TryGetPropertyValue(name, out object? value))
+            {
+                continue;
+            }
+
+            if (edmProperty is IEdmNavigationProperty navigation)
+            {
+                if (navigation.Type.IsCollection())
+                {
+                    continue;
+                }
+
+                object? related = null;
+                if (value != null)
+                {
+                    var targetType = ClrTypeOf(navigation.ToEntityType());
+                    var key = ExtractKey(navigation.ToEntityType(), value);
+                    related = await FindRelatedAsync(targetType, key, cancellationToken)
+                        ?? throw new InvalidOperationException($"Referenced {targetType.Name}({string.Join(",", key.Values)}) does not exist.");
+                }
+
+                await SetReferenceAsync(entity, navigation, related, cancellationToken);
+                continue;
+            }
+
+            if (property == null || !property.CanWrite)
+            {
+                continue;
+            }
+
+            if (keyNames.Contains(name) && (!isCreate || IsKeyGenerated(clrType)))
+            {
+                continue;
+            }
+
+            if (value is IDelta nestedDelta)
+            {
+                value = ApplyNestedDelta(property.GetValue(entity), nestedDelta);
+            }
+
+            SetPropertyValue(entity, property, value);
+        }
+    }
+
+    /// <summary>
+    /// The published CLR type for the type of a deserialized resource; a provider may deserialize into its own
+    /// subclass of the entity type (e.g. XPO types without a parameterless constructor).
+    /// </summary>
+    protected virtual Type ResolveEntityType(Type deserializedType)
+    {
+        for (var type = deserializedType; type != null && typeof(TEntity).IsAssignableFrom(type); type = type.BaseType)
+        {
+            if (Service.FindEdmType(type) != null)
+            {
+                return type;
+            }
+        }
+
+        return typeof(TEntity);
+    }
+
+    /// <summary>
+    /// 400 response for an invalid request body, with the messages of the model state errors (the OData formatter
+    /// reports deserialization failures as exceptions without an error message).
+    /// </summary>
+    protected virtual IActionResult InvalidRequestBody()
+    {
+        var messages = ModelState.Values
+            .SelectMany(v => v.Errors)
+            .Select(e => string.IsNullOrEmpty(e.ErrorMessage) ? e.Exception?.GetBaseException().Message : e.ErrorMessage)
+            .Where(m => !string.IsNullOrEmpty(m))
+            .Distinct()
+            .ToArray();
+
+        return BadRequest(new Microsoft.OData.ODataError
+        {
+            Code = "InvalidRequestBody",
+            Message = messages.Length > 0 ? string.Join(" ", messages) : "The request body is not valid.",
+        });
+    }
+
+    /// <summary>
+    /// Applies a delta of a complex value to the current value (or creates a new one).
+    /// </summary>
+    private static object? ApplyNestedDelta(object? current, IDelta nestedDelta)
+    {
+        var deltaType = nestedDelta.GetType();
+
+        if (current != null)
+        {
+            deltaType.GetMethod("Patch")!.Invoke(nestedDelta, new[] { current });
+            return current;
+        }
+
+        return deltaType.GetMethod("GetInstance")!.Invoke(nestedDelta, null);
+    }
+
+    #endregion
+
+    #region $ref
+
+    public virtual async Task<IActionResult> CreateRef([FromBody] Uri link, CancellationToken cancellationToken)
+    {
+        var (entity, navigation, error) = await ResolveRefTargetAsync(cancellationToken);
+        if (error != null)
+        {
+            return error;
+        }
+
+        var related = await FindByUriAsync(link, navigation!.ToEntityType(), cancellationToken);
+        if (related == null)
+        {
+            return NotFound($"Related entity '{link}' not found.");
+        }
+
+        if (navigation!.Type.IsCollection())
+        {
+            await AddToCollectionAsync(entity!, navigation, related, cancellationToken);
+        }
+        else
+        {
+            await SetReferenceAsync(entity!, navigation, related, cancellationToken);
+        }
+
+        await SaveChangesAsync(cancellationToken);
+        return NoContent();
+    }
+
+    public virtual async Task<IActionResult> DeleteRef(CancellationToken cancellationToken)
+    {
+        var (entity, navigation, error) = await ResolveRefTargetAsync(cancellationToken);
+        if (error != null)
+        {
+            return error;
+        }
+
+        if (navigation!.Type.IsCollection())
+        {
+            var targetType = navigation.ToEntityType();
+            object? related;
+
+            if (Request.ODataFeature().Path?.LastSegment is KeySegment relatedKey)
+            {
+                related = await FindRelatedAsync(ClrTypeOf(targetType), ToKey(relatedKey, targetType), cancellationToken);
+            }
+            else if (Request.Query.TryGetValue("$id", out var id) && Uri.TryCreate(id.ToString(), UriKind.RelativeOrAbsolute, out var idUri))
+            {
+                related = await FindByUriAsync(idUri, targetType, cancellationToken);
+            }
+            else
+            {
+                return BadRequest("Removing from a collection requires the related key: Navigation(key)/$ref or $id.");
+            }
+
+            if (related == null)
+            {
+                return NotFound();
+            }
+
+            await RemoveFromCollectionAsync(entity!, navigation, related, cancellationToken);
+        }
+        else
+        {
+            await SetReferenceAsync(entity!, navigation, null, cancellationToken);
+        }
+
+        await SaveChangesAsync(cancellationToken);
+        return NoContent();
+    }
+
+    private async Task<(TEntity? Entity, IEdmNavigationProperty? Navigation, IActionResult? Error)> ResolveRefTargetAsync(CancellationToken cancellationToken)
+    {
+        var segment = Request.ODataFeature().Path?.OfType<NavigationPropertyLinkSegment>().LastOrDefault();
+        if (segment == null)
+        {
+            return (null, null, BadRequest("$ref segment is missing."));
+        }
+
+        var entity = await FindAsync(GetKey(), cancellationToken);
+        return entity == null
+            ? (null, null, NotFound())
+            : (entity, segment.NavigationProperty, null);
+    }
+
+    /// <summary>
+    /// Loads an entity addressed by an OData URI (e.g. <c>http://host/odata/Orders(5)</c>).
+    /// </summary>
+    protected async Task<object?> FindByUriAsync(Uri uri, IEdmEntityType expectedType, CancellationToken cancellationToken)
+    {
+        string root = $"{Request.Scheme}://{Request.Host}{Request.PathBase}/";
+        string prefix = Service.RoutePrefix.Trim('/');
+        var serviceRoot = new Uri(prefix.Length == 0 ? root : $"{root}{prefix}/");
+        var absolute = uri.IsAbsoluteUri ? uri : new Uri(serviceRoot, uri);
+
+        var parser = new ODataUriParser(Service.Model, serviceRoot, absolute)
+        {
+            Resolver = new UnqualifiedODataUriResolver { EnableCaseInsensitive = true },
+        };
+
+        var keySegment = parser.ParsePath().LastSegment as KeySegment
+            ?? throw new InvalidOperationException($"The URI '{uri}' does not address a single entity.");
+
+        var actualType = (IEdmEntityType)keySegment.EdmType;
+        return await FindRelatedAsync(ClrTypeOf(actualType), ToKey(keySegment, actualType), cancellationToken);
+    }
+
+    #endregion
+
+    #region Keys
+
+    /// <summary>
+    /// Key of the addressed entity, read from the OData path (<c>Set(key)</c>), CLR property name → CLR value.
+    /// </summary>
+    protected IReadOnlyDictionary<string, object?> GetKey()
+    {
+        var path = Request.ODataFeature().Path;
+        var keySegment = path?.OfType<KeySegment>().FirstOrDefault()
+            ?? throw new InvalidOperationException("The request path does not contain a key.");
+
+        return ToKey(keySegment, (IEdmEntityType)keySegment.EdmType);
+    }
+
+    /// <summary>
+    /// Converts the OData key segment values to the CLR types of the key properties.
+    /// </summary>
+    protected IReadOnlyDictionary<string, object?> ToKey(KeySegment segment, IEdmEntityType entityType)
+    {
+        var clrType = ClrTypeOf(entityType);
+        var result = new Dictionary<string, object?>();
+
+        foreach (var (name, value) in segment.Keys)
+        {
+            var property = clrType.GetProperty(name, BindingFlags.Public | BindingFlags.Instance);
+            result[name] = property == null ? value : ConvertKeyValue(value, property.PropertyType);
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// Extracts the key of a deserialized related value (nested delta or object).
+    /// </summary>
+    protected IReadOnlyDictionary<string, object?> ExtractKey(IEdmEntityType entityType, object value)
+    {
+        var result = new Dictionary<string, object?>();
+
+        foreach (var keyProperty in entityType.Key())
+        {
+            object? keyValue = null;
+
+            if (value is IDelta delta)
+            {
+                delta.TryGetPropertyValue(keyProperty.Name, out keyValue);
+            }
+            else
+            {
+                keyValue = value.GetType().GetProperty(keyProperty.Name)?.GetValue(value);
+            }
+
+            result[keyProperty.Name] = keyValue;
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// Predicate <c>e => e.Key1 == v1 &amp;&amp; e.Key2 == v2</c> for any entity type.
+    /// </summary>
+    protected static Expression<Func<T, bool>> KeyPredicate<T>(IReadOnlyDictionary<string, object?> key)
+    {
+        var parameter = Expression.Parameter(typeof(T), "e");
+        Expression? body = null;
+
+        foreach (var (name, value) in key)
+        {
+            var property = typeof(T).GetProperty(name, BindingFlags.Public | BindingFlags.Instance)
+                ?? throw new InvalidOperationException($"Key property {typeof(T).Name}.{name} not found.");
+
+            var equal = Expression.Equal(
+                Expression.Property(parameter, property),
+                Expression.Constant(ConvertKeyValue(value, property.PropertyType), property.PropertyType));
+
+            body = body == null ? equal : Expression.AndAlso(body, equal);
+        }
+
+        return Expression.Lambda<Func<T, bool>>(body ?? Expression.Constant(false), parameter);
+    }
+
+    protected static object? ConvertKeyValue(object? value, Type targetType)
+    {
+        if (value == null)
+        {
+            return null;
+        }
+
+        var type = Nullable.GetUnderlyingType(targetType) ?? targetType;
+
+        if (type.IsInstanceOfType(value))
+        {
+            return value;
+        }
+
+        return value switch
+        {
+            DateTimeOffset dto when type == typeof(DateTime) => dto.UtcDateTime,
+            string s when type == typeof(Guid) => Guid.Parse(s),
+            _ when type.IsEnum => Enum.ToObject(type, value),
+            _ => Convert.ChangeType(value, type, System.Globalization.CultureInfo.InvariantCulture),
+        };
+    }
+
+    /// <summary>
+    /// CLR type of an EDM type of the current service.
+    /// </summary>
+    protected Type ClrTypeOf(IEdmStructuredType edmType)
+        => Service.Model.GetAnnotationValue<ClrTypeAnnotation>((IEdmElement)edmType)?.ClrType
+           ?? throw new InvalidOperationException($"EDM type {edmType} has no CLR type.");
+
+    #endregion
+}

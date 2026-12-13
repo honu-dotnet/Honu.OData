@@ -1,0 +1,13 @@
+{
+  "profiles": {
+    "Honu.OData.Sample.Xpo": {
+      "commandName": "Project",
+      "launchBrowser": true,
+      "launchUrl": "odata/v1/$metadata",
+      "applicationUrl": "http://localhost:5001",
+      "environmentVariables": {
+        "ASPNETCORE_ENVIRONMENT": "Development"
+      }
+    }
+  }
+}

@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" Version="11.0.1" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="11.0.1" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit.v3" Version="4.0.4" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Honu.OData.Xpo\Honu.OData.Xpo.csproj" />
+    <ProjectReference Include="..\..\src\Honu.OData.EntityFrameworkCore\Honu.OData.EntityFrameworkCore.csproj" />
+    <ProjectReference Include="..\..\samples\Honu.OData.Sample.EfCore\Honu.OData.Sample.EfCore.csproj" />
+    <ProjectReference Include="..\..\samples\Honu.OData.Sample.Xpo\Honu.OData.Sample.Xpo.csproj" />
+  </ItemGroup>
+
+</Project>
+

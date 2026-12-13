@@ -1,0 +1,164 @@
+name: Build
+
+# Shared by ci.yml and publish.yml so the two never drift apart. Not triggerable on its own -
+# it has no push, pull_request or workflow_dispatch trigger, so it does not clutter the
+# Actions list with a runnable entry.
+on:
+  workflow_call:
+    outputs:
+      version:
+        description: Package version produced by this build.
+        value: ${{ jobs.build.outputs.version }}
+      prerelease:
+        description: Whether that version carries a prerelease label.
+        value: ${{ jobs.build.outputs.prerelease }}
+
+env:
+  # targets/version.targets reads this.
+  IS_CI: 'true'
+  CONFIGURATION: Release
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1'
+  DOTNET_NOLOGO: '1'
+
+jobs:
+  # Builds the packages (Core, Xpo, EntityFrameworkCore), runs the tests against them and the
+  # sample, and packs what ships.
+  build:
+    name: Build, test and pack
+    runs-on: ubuntu-latest
+
+    outputs:
+      version: ${{ steps.pack.outputs.version }}
+      prerelease: ${{ steps.pack.outputs.prerelease }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # GitInfo derives the base version from the nearest v* tag, so the full history and
+          # the tags have to be there. The default shallow checkout would silently yield 0.0.0.
+          fetch-depth: 0
+
+      # The packages target net10.0, the samples and the tests net11.0: the .NET 11 SDK builds
+      # both, the .NET 10 runtime is not needed - nothing runs on net10.0.
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.x'
+
+      - name: Environment
+        run: dotnet --info
+
+      - name: Resolve version inputs
+        id: version
+        shell: bash
+        run: |
+          # Fail loudly rather than falling through to an empty version: a missing git history
+          # would otherwise quietly produce a nonsense package version.
+          set -euo pipefail
+
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            GIT_BRANCH="tags/${{ github.ref_name }}"
+            COMMITS=0
+          else
+            GIT_BRANCH="${{ github.ref_name }}"
+            LAST_TAG=$(git describe --tags --match "v*" --abbrev=0 2>/dev/null || echo "")
+            if [ -n "$LAST_TAG" ]; then
+              COMMITS=$(git rev-list --count "${LAST_TAG}..HEAD")
+            else
+              COMMITS=$(git rev-list --count HEAD)
+            fi
+          fi
+
+          GIT_COMMIT=$(git rev-parse --short HEAD)
+
+          echo "branch=$GIT_BRANCH" >> "$GITHUB_OUTPUT"
+          echo "commit=$GIT_COMMIT" >> "$GITHUB_OUTPUT"
+          echo "commits=$COMMITS"   >> "$GITHUB_OUTPUT"
+
+          echo "CiBranch        = $GIT_BRANCH"
+          echo "CiCommit        = $GIT_COMMIT"
+          echo "Last version tag= ${LAST_TAG:-<none>}"
+          echo "CommitsSinceTag = $COMMITS"
+
+      - name: Restore
+        run: dotnet restore Honu.OData.slnx
+
+      # The version properties are MSBuild *global* properties, so they are part of a project's
+      # identity. Passing them to some commands and not others would build the packages twice
+      # and leave the second, differently stamped copy in the output. Keep them identical
+      # across build, test and pack, and let test and pack reuse this build (--no-build).
+      #
+      # CiBranch / CiCommit / CommitsSinceTag rather than GitBranch / GitCommit / GitCommits:
+      # GitInfo owns the latter, cannot have them supplied as global properties, and fails with
+      # MSB4186 when they are.
+      - name: Build
+        run: >
+          dotnet build Honu.OData.slnx
+          -c ${{ env.CONFIGURATION }}
+          --no-restore
+          -p:CiBranch=${{ steps.version.outputs.branch }}
+          -p:CiCommit=${{ steps.version.outputs.commit }}
+          -p:CommitsSinceTag=${{ steps.version.outputs.commits }}
+
+      # xunit.v3 on Microsoft.Testing.Platform (global.json). The tests cover both providers
+      # (EF Core on SQLite, XPO in memory) and start both samples (EF Core, XPO) with their models.
+      - name: Test
+        run: >
+          dotnet test
+          --solution Honu.OData.slnx
+          -c ${{ env.CONFIGURATION }}
+          --no-build
+          -p:CiBranch=${{ steps.version.outputs.branch }}
+          -p:CiCommit=${{ steps.version.outputs.commit }}
+          -p:CommitsSinceTag=${{ steps.version.outputs.commits }}
+
+      # What gets released. ci.yml and publish.yml push and attach every package packed here,
+      # so this list is the only place that decides it. All three share one version and are
+      # always released together (see src/Directory.Build.targets).
+      - name: Pack
+        id: pack
+        shell: bash
+        env:
+          PACKAGES: Honu.OData.Core Honu.OData.Xpo Honu.OData.EntityFrameworkCore
+        run: |
+          set -euo pipefail
+
+          for project in $PACKAGES; do
+            dotnet pack "src/$project/$project.csproj" \
+              -c "$CONFIGURATION" \
+              --no-build \
+              -o artifacts/packages \
+              -p:CiBranch=${{ steps.version.outputs.branch }} \
+              -p:CiCommit=${{ steps.version.outputs.commit }} \
+              -p:CommitsSinceTag=${{ steps.version.outputs.commits }}
+          done
+
+          # Every package carries the same version; read it off Core's.
+          PACKAGE=$(ls artifacts/packages/Honu.OData.Core.*.nupkg | head -1)
+          VERSION=$(basename "$PACKAGE" .nupkg | sed 's/^Honu\.OData\.Core\.//')
+
+          # Anything with a prerelease label is not a stable release: preview tags
+          # (v1.0.0-preview.1) and untagged snapshots carry one, only a plain tag (v1.0.0)
+          # does not.
+          case "$VERSION" in
+            *-*) PRERELEASE=true ;;
+            *)   PRERELEASE=false ;;
+          esac
+
+          echo "version=$VERSION"       >> "$GITHUB_OUTPUT"
+          echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
+
+          echo "Packed $VERSION (prerelease=$PRERELEASE)"
+          ls -1 artifacts/packages
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: packages
+          path: |
+            artifacts/packages/*.nupkg
+            artifacts/packages/*.snupkg
+          if-no-files-found: error
+          retention-days: 7

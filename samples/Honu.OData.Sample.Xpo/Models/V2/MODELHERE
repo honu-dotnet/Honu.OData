@@ -1,0 +1,10 @@
+MODELHERE - XPO model, version V2
+
+Generate the persistent classes here (EntityBlueprint, target xpo), namespace from appsettings.json
+(Models:V2:Namespace, currently Crm.V2; sub-namespaces are included).
+Everything in this folder may be overwritten by the generator.
+
+Program.cs publishes every XPO class of this namespace ([NonPersistent] classes excluded) as the
+OData service "v2" at odata/v2 (connection string V2, default SQLite v2.db). Entity sets are named by the class
+names. The schema of exactly these classes is created/updated at startup. While the folder holds no model,
+the service is skipped. Initial data: Data/V2DatabaseInitializer.cs (not overwritten by the generator).

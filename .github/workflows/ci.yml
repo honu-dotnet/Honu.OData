@@ -1,0 +1,133 @@
+name: CI
+
+# Builds and tests every push and every pull request. A v* tag additionally publishes.
+# Publishing a snapshot by hand is a separate workflow - see publish.yml.
+on:
+  push:
+    branches:
+      - '**'
+    tags:
+      - 'v*'
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    uses: ./.github/workflows/build.yml
+
+  publish:
+    name: Publish release
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+
+    permissions:
+      # Creating the release and uploading its assets.
+      contents: write
+      # Pushing to GitHub Packages with GITHUB_TOKEN.
+      packages: write
+
+    steps:
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.x'
+
+      - name: Download packages
+        uses: actions/download-artifact@v4
+        with:
+          name: packages
+          path: packages
+
+      # This repository's GitHub Packages feed is where a release can be installed and tried
+      # before it goes public: a package staged on nuget.org (stage-nuget below) cannot be
+      # restored by anyone, its owner included, until it is promoted.
+      #
+      # GitHub Packages has no symbol endpoint, so the .snupkg is not pushed. It is attached to
+      # the release below instead.
+      - name: Push to GitHub Packages
+        run: >
+          dotnet nuget push "packages/*.nupkg"
+          --api-key "${{ secrets.GITHUB_TOKEN }}"
+          --source "https://nuget.pkg.github.com/${{ github.repository_owner }}/index.json"
+          --skip-duplicate
+          --no-symbols
+
+      - name: Create release with assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: >
+          gh release create "${{ github.ref_name }}"
+          --repo "${{ github.repository }}"
+          --title "${{ needs.build.outputs.version }}"
+          --generate-notes
+          ${{ needs.build.outputs.prerelease == 'true' && '--prerelease' || '' }}
+          packages/*.nupkg
+          packages/*.snupkg
+
+  # Uploads the release to nuget.org *staging*: nuget.org validates it (malware scan, signature
+  # checks, repository signing) but keeps it private. It goes public only when a maintainer
+  # promotes it on nuget.org, signed in with two-factor authentication. CI never releases on its
+  # own, and the credential below can only stage.
+  #
+  # Release flow: push a v* tag -> try the package from GitHub Packages -> Promote on nuget.org
+  # (Manage packages -> staged). Staged packages expire if nobody promotes them.
+  #
+  # One-time setup on nuget.org: a Trusted Publishing policy owned by honu-dotnet for this
+  # repository, workflow ci.yml, with the "Stage packages" scope only and packages
+  # Honu.OData*. Repository secret NUGET_USER holds the nuget.org profile name (not
+  # the e-mail) of a user who is a member of honu-dotnet.
+  stage-nuget:
+    name: Stage on nuget.org
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+
+    permissions:
+      # Trusted Publishing: the OIDC token is exchanged for a short-lived nuget.org API key.
+      id-token: write
+
+    steps:
+      # `dotnet package stage` ships with the .NET 11 SDK, the same one the build uses.
+      # This job does not check the repository out.
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.x'
+
+      - name: Download packages
+        uses: actions/download-artifact@v4
+        with:
+          name: packages
+          path: packages
+
+      - name: nuget.org login
+        id: login
+        uses: NuGet/login@v1
+        with:
+          user: ${{ secrets.NUGET_USER }}
+
+      # Each .nupkg is staged together with its sibling .snupkg, which the command picks up
+      # on its own. All three packages go into one staging group named after the tag, so they
+      # are promoted together: Xpo and EntityFrameworkCore depend on Core of the same version.
+      - name: Stage packages
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+        run: |
+          set -euo pipefail
+          for package in packages/*.nupkg; do
+            dotnet package stage push "$package" \
+              --source https://api.nuget.org/v3/index.json \
+              --group "${{ github.ref_name }}"
+          done
+
+      - name: Summary
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          echo "### Staged ${VERSION} on nuget.org" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "Not public yet. Promote it on nuget.org once validation finishes." >> "$GITHUB_STEP_SUMMARY"

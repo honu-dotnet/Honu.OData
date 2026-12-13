@@ -1,0 +1,13 @@
+<Project>
+	<Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))" />
+
+	<!--
+		Must be set before the SDK targets (they derive DocumentationFile from it), so it cannot
+		live in src/Directory.Build.targets with the rest of the package settings.
+		XML docs go into the packages; members without docs are not reported.
+	-->
+	<PropertyGroup>
+		<GenerateDocumentationFile>true</GenerateDocumentationFile>
+		<NoWarn>$(NoWarn);CS1591</NoWarn>
+	</PropertyGroup>
+</Project>

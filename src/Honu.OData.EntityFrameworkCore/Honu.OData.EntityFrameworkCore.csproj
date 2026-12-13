@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- AssemblyName, RootNamespace and the version come from PackageId and git (see targets/). -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <PackageId>Honu.OData.EntityFrameworkCore</PackageId>
+    <Description>Generic OData v4 (Microsoft.AspNetCore.OData 9) endpoints for Entity Framework Core models.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Using Include="Microsoft.Extensions.DependencyInjection" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.EntityFrameworkCore" Version="10.0.16" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Honu.OData.Core\Honu.OData.Core.csproj" />
+  </ItemGroup>
+
+</Project>

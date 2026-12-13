@@ -1,0 +1,192 @@
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+
+	<ItemGroup>
+		<PackageReference Include="GitInfo" Version="3.6.1">
+			<PrivateAssets>all</PrivateAssets>
+			<IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+		</PackageReference>
+	</ItemGroup>
+
+	<!-- GitInfo nastavení -->
+	<PropertyGroup>
+		<GitTagRegex Condition="'$(GitTagRegex)' == ''">v*</GitTagRegex>
+		<GitInfoReportImportance>high</GitInfoReportImportance>
+	</PropertyGroup>
+
+	<!-- MSBuild target dependencies -->
+	<PropertyGroup>
+		<CoreCompileDependsOn>
+			SetVersions;
+			$(CoreCompileDependsOn);
+		</CoreCompileDependsOn>
+		<GenerateNuspecDependsOn>
+			SetVersions;
+			$(GenerateNuspecDependsOn);
+		</GenerateNuspecDependsOn>
+		<GetPackageVersionDependsOn>
+			SetVersions;
+			$(GetPackageVersionDependsOn);
+		</GetPackageVersionDependsOn>
+		<SetVersionsBefore>
+			GetAssemblyVersion;
+			$(SetVersionsBefore);
+		</SetVersionsBefore>
+		<SetVersionsDependsOn>
+			GitInfo;
+			GitVersion;
+			$(SetVersionsDependsOn);
+		</SetVersionsDependsOn>
+		<SetGitInfoPropsBefore>
+			GitInfo;
+			GitVersion;
+		</SetGitInfoPropsBefore>
+	</PropertyGroup>
+
+	<!-- Detekce CI přes vlastní proměnnou IS_CI -->
+	<PropertyGroup>
+		<IsCI Condition="'$(IS_CI)' == 'true'">true</IsCI>
+		<IsCI Condition="'$(IsCI)' == ''">false</IsCI>
+	</PropertyGroup>
+
+	<!--
+		Deterministický build v CI: cesty ke zdrojům v PDB se normalizují (/_/...), takže
+		Source Link a kontroly balíčku (NuGet Package Explorer) build uznají jako
+		reprodukovatelný. Lokálně se nezapíná, aby ladění ukazovalo skutečné cesty.
+	-->
+	<PropertyGroup Condition="'$(IsCI)' == 'true'">
+		<ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
+	</PropertyGroup>
+
+	<Target Name="SetVersions" BeforeTargets="$(SetVersionsBefore)" DependsOnTargets="$(SetVersionsDependsOn)">
+		<PropertyGroup>
+			<!--
+				Větev a commit.
+
+				GitInfo vlastní GitBranch i GitCommit. Když se předají přes /p: jako globální
+				MSBuild properties, GitInfo si je nemůže nastavit, jeho vlastní výpočet skončí
+				na prázdných hodnotách a build spadne na MSB4186 přímo v GitInfo.targets.
+				Proto vlastní názvy, které GitInfo nezná: CI je dodá přes ně, jinak se použije
+				to, co spočítal GitInfo.
+			-->
+			<CiBranch Condition="'$(CiBranch)' == ''">$(CI_COMMIT_BRANCH)</CiBranch>
+			<CiBranch Condition="'$(CiBranch)' == ''">$(GitBranch)</CiBranch>
+			<CiBranch Condition="'$(CiBranch)' == ''">local-branch</CiBranch>
+
+			<CiCommit Condition="'$(CiCommit)' == ''">$(CI_COMMIT_SHORT_SHA)</CiCommit>
+			<CiCommit Condition="'$(CiCommit)' == ''">$(GitCommit)</CiCommit>
+			<CiCommit Condition="'$(CiCommit)' == ''">local-commit</CiCommit>
+
+			<!-- Sanitizovaný název větve -->
+			<BranchCustom>$([System.Text.RegularExpressions.Regex]::Replace($(CiBranch), "[^a-zA-Z0-9_-]", "-"))</BranchCustom>
+
+			<!-- Indikuje, zda je to CI tagovaný build = branch je pak ve formátu tag/{tag} -->
+			<IsTagBuild>false</IsTagBuild>
+			<IsTagBuild Condition="$(CiBranch.StartsWith('tags/'))">true</IsTagBuild>
+
+			<!-- Branch typy -->
+			<IsMainBranch>false</IsMainBranch>
+			<IsMainBranch Condition="'$(CiBranch)' == 'main'">true</IsMainBranch>
+			<IsReleaseBranch>false</IsReleaseBranch>
+			<IsReleaseBranch Condition="$(CiBranch.StartsWith('release'))">true</IsReleaseBranch>
+			<IsHotfixBranch>false</IsHotfixBranch>
+			<IsHotfixBranch Condition="$(CiBranch.StartsWith('hotfix'))">true</IsHotfixBranch>
+
+			<!--
+				Počet commitů od posledního tagu.
+
+				GitInfo si GitCommits nastavuje sám a /p:GitCommits= z příkazové řádky přepíše,
+				takže hodnotu z CI nelze předat přes něj. CommitsSinceTag GitInfo nevlastní:
+				když ji CI dodá (spočítanou v pipeline pomocí git rev-list), použije se,
+				jinak se spadne zpět na to, co spočítal GitInfo.
+			-->
+			<CommitsSinceTag Condition="'$(CommitsSinceTag)' == ''">$(GitCommits)</CommitsSinceTag>
+
+			<!-- Verze -->
+			<!-- Základní build číslo = počet commitů od posledního tagu -->
+			<BuildNumber>$(CommitsSinceTag)</BuildNumber>
+
+			<!--
+				Na ne-main / ne-release / ne-tag větvích přičti 1000 kvůli prevenci kolizí
+				s oficiálními buildy (kulaté verze i snapshopy na main/release).
+			-->
+			<BuildNumber Condition="'$(IsMainBranch)' != 'true'
+								and '$(IsReleaseBranch)' != 'true'
+								and '$(IsTagBuild)' != 'true'">$([MSBuild]::Add($(CommitsSinceTag), 1000))</BuildNumber>
+
+			<!--
+				Základ verze z tagu: major.minor.patch a label (to, co je v tagu za pomlčkou).
+
+				Mimo tag build se bere to, co našel GitInfo (nejbližší v* tag přes git describe).
+				V tag buildu se verze čte přímo z názvu tagu, který build spustil: na jednom
+				commitu mohou být dva tagy (v0.1.0-preview.2 a pak v0.1.0) a git describe by
+				mohl vrátit kterýkoli z nich.
+			-->
+			<VerMajor>$(GitBaseVersionMajor)</VerMajor>
+			<VerMinor>$(GitBaseVersionMinor)</VerMinor>
+			<VerPatch>$(GitBaseVersionPatch)</VerPatch>
+			<VerLabel>$(GitSemVerLabel)</VerLabel>
+
+			<CiTag Condition="'$(IsTagBuild)' == 'true'">$(CiBranch.Substring(5))</CiTag>
+			<CiTagPattern>^v(?&lt;MAJOR&gt;\d+)\.(?&lt;MINOR&gt;\d+)\.(?&lt;PATCH&gt;\d+)(?:-(?&lt;LABEL&gt;[0-9A-Za-z.-]+))?$</CiTagPattern>
+			<IsValidCiTag>false</IsValidCiTag>
+			<IsValidCiTag Condition="'$(CiTag)' != '' and $([System.Text.RegularExpressions.Regex]::IsMatch($(CiTag), $(CiTagPattern)))">true</IsValidCiTag>
+			<VerMajor Condition="'$(IsValidCiTag)' == 'true'">$([System.Text.RegularExpressions.Regex]::Match($(CiTag), $(CiTagPattern)).Groups['MAJOR'].Value)</VerMajor>
+			<VerMinor Condition="'$(IsValidCiTag)' == 'true'">$([System.Text.RegularExpressions.Regex]::Match($(CiTag), $(CiTagPattern)).Groups['MINOR'].Value)</VerMinor>
+			<VerPatch Condition="'$(IsValidCiTag)' == 'true'">$([System.Text.RegularExpressions.Regex]::Match($(CiTag), $(CiTagPattern)).Groups['PATCH'].Value)</VerPatch>
+			<VerLabel Condition="'$(IsValidCiTag)' == 'true'">$([System.Text.RegularExpressions.Regex]::Match($(CiTag), $(CiTagPattern)).Groups['LABEL'].Value)</VerLabel>
+
+			<!--
+				Patch, na který míří snapshoty.
+
+				Po stabilním tagu (bez labelu) míří snapshoty na NÁSLEDUJÍCÍ patch, aby se
+				neřadily pod už vydanou verzi: 0.1.0 < 0.1.1-dev.3. Po preview tagu zůstává
+				patch z tagu, snapshoty pokračují za tím preview: 0.1.0-preview.2.5 < 0.1.0.
+			-->
+			<NextPatch>$(VerPatch)</NextPatch>
+			<NextPatch Condition="'$(VerLabel)' == '' and '$(CommitsSinceTag)' != '0'">$([MSBuild]::Add($(VerPatch), 1))</NextPatch>
+
+			<!--
+				POZOR: hodnota property musí být na jednom řádku. MSBuild whitespace v hodnotě
+				neořezává, takže víceřádkový zápis vyrobí verzi s odřádkováním a tabulátory.
+			-->
+
+			<!-- Verze snapshotu na ostatních větvích: major.minor.patch.BuildNumber-Branch.Commit -->
+			<Version>$(VerMajor).$(VerMinor).$(NextPatch).$(BuildNumber)-$(BranchCustom).$(CiCommit)</Version>
+
+			<!--
+				Na main, release větvích a v tag buildech rozhoduje o druhu verze tag:
+
+				  tag v0.1.0-preview.1, přesně na tagu   0.1.0-preview.1      preview
+				  N commitů po v0.1.0-preview.1          0.1.0-preview.1.N    snapshot preview
+				  tag v0.1.0, přesně na tagu             0.1.0                stabilní vydání
+				  N commitů po v0.1.0                    0.1.1-dev.N          snapshot další verze
+
+				Pořadí podle SemVer / NuGet:
+				  0.1.0-preview.1 < 0.1.0-preview.1.N < 0.1.0-preview.2 < 0.1.0 < 0.1.1-dev.N
+				  ("dev" se řadí před "preview", takže 0.1.1-dev.N < 0.1.1-preview.1)
+
+				Novou řadu (0.2, 1.0) otevírá první preview tag, např. v1.0.0-preview.1.
+			-->
+			<IsOfficialBuild>false</IsOfficialBuild>
+			<IsOfficialBuild Condition="'$(IsMainBranch)' == 'true' or '$(IsReleaseBranch)' == 'true' or '$(IsTagBuild)' == 'true'">true</IsOfficialBuild>
+
+			<Version Condition="'$(IsOfficialBuild)' == 'true' and '$(CommitsSinceTag)' == '0' and '$(VerLabel)' == ''">$(VerMajor).$(VerMinor).$(VerPatch)</Version>
+			<Version Condition="'$(IsOfficialBuild)' == 'true' and '$(CommitsSinceTag)' == '0' and '$(VerLabel)' != ''">$(VerMajor).$(VerMinor).$(VerPatch)-$(VerLabel)</Version>
+			<Version Condition="'$(IsOfficialBuild)' == 'true' and '$(CommitsSinceTag)' != '0' and '$(VerLabel)' != ''">$(VerMajor).$(VerMinor).$(VerPatch)-$(VerLabel).$(CommitsSinceTag)</Version>
+			<Version Condition="'$(IsOfficialBuild)' == 'true' and '$(CommitsSinceTag)' != '0' and '$(VerLabel)' == ''">$(VerMajor).$(VerMinor).$(NextPatch)-dev.$(CommitsSinceTag)</Version>
+
+			<!-- Metadata pro NuGet / assembly -->
+			<PackageVersion>$(Version)</PackageVersion>
+			<RepositoryBranch>$(CiBranch)</RepositoryBranch>
+			<RepositoryCommit>$(CiCommit)</RepositoryCommit>
+			<SourceRevisionId>$(CiBranch) $(CiCommit)</SourceRevisionId>
+			<AssemblyInformationalVersion>$(Version)</AssemblyInformationalVersion>
+
+			<GitDefaultBranch>main</GitDefaultBranch>
+			<GitIgnoreBranchVersion>true</GitIgnoreBranchVersion>
+			<GitIgnoreTagVersion>true</GitIgnoreTagVersion>
+			<GitVersion>false</GitVersion>
+		</PropertyGroup>
+	</Target>
+
+</Project>

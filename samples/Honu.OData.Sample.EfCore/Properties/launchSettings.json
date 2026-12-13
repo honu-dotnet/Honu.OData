@@ -1,0 +1,13 @@
+{
+  "profiles": {
+    "Honu.OData.Sample.EfCore": {
+      "commandName": "Project",
+      "launchBrowser": true,
+      "launchUrl": "odata/v1/$metadata",
+      "applicationUrl": "http://localhost:5000",
+      "environmentVariables": {
+        "ASPNETCORE_ENVIRONMENT": "Development"
+      }
+    }
+  }
+}

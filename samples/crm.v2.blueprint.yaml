@@ -1,0 +1,116 @@
+# Minimal CRM – version V2 of the sample model (Honu.OData.Sample.EfCore / .Xpo, Models/V2).
+#
+# A small step from crm.v1.blueprint.yaml, as in the next release of a product: deals and
+# activities get an owner (sales reps), and the pipeline gets a stage for negotiation.
+# The two OData services can be compared (ODataContract.CompareModels) and a V1 client
+# checked against V2.
+#
+#   new in V2
+#   - User (sales rep); Deal.Owner and Activity.AssignedTo point to it
+#   - Deal.Probability (percent)
+#   - Contact.Mobile
+#   - DealStage.Negotiation: a new enum member – the one change a V1 client cannot just ignore
+#
+#   honu-blueprint crm.v2.blueprint.yaml -t ef  -o Honu.OData.Sample.EfCore/Models/V2
+#   honu-blueprint crm.v2.blueprint.yaml -t xpo -o Honu.OData.Sample.Xpo/Models/V2
+
+model: Crm
+namespace: Crm.V2
+idType: int
+
+targets:
+  ef: { context: CrmDbContext }
+
+enums:
+  DealStage:     [Lead, Qualified, Proposal, Negotiation, Won, Lost]   # V2: Negotiation
+  CallDirection: [Inbound, Outbound]
+
+mixins:
+  Auditable:
+    CreatedAt:  datetime
+    ModifiedAt: datetime?
+
+entities:
+
+  # V2: sales reps
+  User:
+    properties:
+      Name:     string(200)
+      Email:    string(200) unique
+      IsActive: bool
+
+  Company:
+    plural: Companies
+    includes: [Auditable]
+    properties:
+      Name:     string(200) index
+      Website:  string(200)?
+      Industry: string(100)?
+
+  # owned by Company (1:1): deleted with it, no entity set of its own in LiteDB
+  Address:
+    plural: Addresses
+    properties:
+      Street:  string(200)
+      City:    string(100) index
+      Zip:     string(20)?
+      Country: string(2)                # ISO 3166-1 alpha-2
+
+  Contact:
+    includes: [Auditable]
+    properties:
+      FirstName: string(100)
+      LastName:  string(100) index
+      Email:     string(200)? unique
+      Phone:     string(50)?
+      Mobile:    string(50)?            # V2
+      JobTitle:  string(100)?
+
+  Deal:
+    includes: [Auditable]
+    properties:
+      Title:             string(200)
+      Amount:            decimal(18,2)
+      Probability:       int?           # V2, percent
+      Stage:             DealStage index
+      ExpectedCloseDate: date?
+      ClosedAt:          datetime?
+
+  # Activities: one entity set, two kinds
+  Activity:
+    plural: Activities
+    abstract: true
+    properties:
+      Subject:     string(200)
+      DueAt:       datetime? index
+      CompletedAt: datetime?
+      Notes:       string?
+
+  Call:
+    extends: Activity
+    properties:
+      Direction:       CallDirection
+      DurationMinutes: int?
+
+  Meeting:
+    extends: Activity
+    properties:
+      StartsAt: datetime
+      EndsAt:   datetime
+      Location: string(200)?
+
+  Tag:
+    properties:
+      Name:  string(50) unique
+      Color: string(7)?                 # #RRGGBB
+
+relations:
+  - Company.Address     1--0..1  Address.Company   owned
+  - Company.Contacts    0..1--*  Contact.Company           # a contact may be a private person
+  - Company.Deals       1--*     Deal.Company
+  - Deal.PrimaryContact *--0..1  Contact
+  - User.Deals          0..1--*  Deal.Owner                # V2
+  - Deal.Activities     0..1--*  Activity.Deal
+  - Contact.Activities  0..1--*  Activity.Contact
+  - Activity.AssignedTo *--0..1  User                      # V2
+  - Contact.Tags        *--*     Tag.Contacts

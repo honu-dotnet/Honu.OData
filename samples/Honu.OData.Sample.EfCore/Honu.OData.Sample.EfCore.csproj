@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <!-- OData services v1 and v2 over two versions of a generated Entity Framework Core model (Models/V1, Models/V2). -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <!-- generated model code is not nullable-annotated -->
+    <Nullable>disable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="11.0.1" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="11.0.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Honu.OData.EntityFrameworkCore\Honu.OData.EntityFrameworkCore.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,27 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Honu.OData.Core/Honu.OData.Core.csproj" />
+    <Project Path="src/Honu.OData.Xpo/Honu.OData.Xpo.csproj" />
+    <Project Path="src/Honu.OData.EntityFrameworkCore/Honu.OData.EntityFrameworkCore.csproj" />
+  </Folder>
+  <Folder Name="/samples/">
+    <Project Path="samples/Honu.OData.Sample.EfCore/Honu.OData.Sample.EfCore.csproj" />
+    <Project Path="samples/Honu.OData.Sample.Xpo/Honu.OData.Sample.Xpo.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Honu.OData.Tests/Honu.OData.Tests.csproj" />
+  </Folder>
+  <Folder Name="/_solution items/">
+    <File Path=".gitignore" />
+    <File Path="Directory.Build.props" />
+    <File Path="global.json" />
+    <File Path=".github/workflows/build.yml" />
+    <File Path=".github/workflows/ci.yml" />
+    <File Path=".github/workflows/publish.yml" />
+    <File Path="README.md" />
+    <File Path="src/Directory.Build.props" />
+    <File Path="src/Directory.Build.targets" />
+    <File Path="targets/default.targets" />
+    <File Path="targets/version.targets" />
+  </Folder>
+</Solution>

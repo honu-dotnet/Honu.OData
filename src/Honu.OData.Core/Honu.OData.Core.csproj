@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- AssemblyName, RootNamespace and the version come from PackageId and git (see targets/). -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <!-- the namespace is shorter than the package name -->
+    <AssemblyRootNamespace>Honu.OData</AssemblyRootNamespace>
+    <PackageId>Honu.OData.Core</PackageId>
+    <Description>Provider independent core of Honu.OData: generic entity controllers, routing of multiple OData services (models, route prefixes) in one ASP.NET Core application. Use with Honu.OData.Xpo or Honu.OData.EntityFrameworkCore.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Using Include="Microsoft.Extensions.DependencyInjection" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Microsoft.AspNetCore.OData" Version="[9.7.0, 10.0.0)" />
+  </ItemGroup>
+
+</Project>
