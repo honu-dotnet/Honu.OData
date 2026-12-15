@@ -42,20 +42,10 @@
 		</SetGitInfoPropsBefore>
 	</PropertyGroup>
 
-	<!-- Detekce CI přes vlastní proměnnou IS_CI -->
-	<PropertyGroup>
-		<IsCI Condition="'$(IS_CI)' == 'true'">true</IsCI>
-		<IsCI Condition="'$(IsCI)' == ''">false</IsCI>
-	</PropertyGroup>
-
 	<!--
-		Deterministický build v CI: cesty ke zdrojům v PDB se normalizují (/_/...), takže
-		Source Link a kontroly balíčku (NuGet Package Explorer) build uznají jako
-		reprodukovatelný. Lokálně se nezapíná, aby ladění ukazovalo skutečné cesty.
+		IsCI (proměnná IS_CI) a ContinuousIntegrationBuild se nastavují v Directory.Build.props
+		v kořeni repozitáře: tady, v .targets, by ContinuousIntegrationBuild přišel pozdě.
 	-->
-	<PropertyGroup Condition="'$(IsCI)' == 'true'">
-		<ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
-	</PropertyGroup>
 
 	<Target Name="SetVersions" BeforeTargets="$(SetVersionsBefore)" DependsOnTargets="$(SetVersionsDependsOn)">
 		<PropertyGroup>

@@ -10,7 +10,9 @@ namespace Honu.OData.Sample.EfCore.Data;
 /// </summary>
 public static class V1DatabaseInitializer
 {
-    /// <summary>Called at startup after <c>EnsureCreated</c>. The caller saves the changes.</summary>
+    /// <summary>
+    /// Called at startup after <c>EnsureCreated</c>. The caller saves the changes.
+    /// </summary>
     /// <param name="db">The generated DbContext of V1 (cast it, or use <c>db.Set&lt;T&gt;()</c>).</param>
     /// <param name="databaseCreated">True when the database was created by this start.</param>
     public static void Seed(DbContext db, bool databaseCreated)

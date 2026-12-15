@@ -6,6 +6,28 @@
 		<WarningsAsErrors>nullable</WarningsAsErrors>
 	</PropertyGroup>
 
+	<!-- CI is detected by our own IS_CI variable (build.yml sets it); targets/version.targets reads IsCI. -->
+	<PropertyGroup>
+		<IsCI Condition="'$(IS_CI)' == 'true'">true</IsCI>
+		<IsCI Condition="'$(IsCI)' == ''">false</IsCI>
+	</PropertyGroup>
+
+	<!--
+		Deterministic build in CI and whenever packing (dotnet pack sets _IsPacking, also when run
+		by hand): source paths in the PDB are mapped to /_/..., so Source Link and package checks
+		(NuGet Package Explorer "Deterministic") accept the build as reproducible. A plain local
+		build keeps the real paths for debugging.
+		Pack with the no-build option reuses what is already built: after a plain local build
+		that is not deterministic, so pack by hand without it.
+
+		This has to be in a .props file. Roslyn's Microsoft.Managed.Core.targets derives
+		DeterministicSourcePaths from ContinuousIntegrationBuild while it is evaluated, before
+		Directory.Build.targets: set there, the property reads true but changes nothing.
+	-->
+	<PropertyGroup Condition="'$(IsCI)' == 'true' or '$(_IsPacking)' == 'true'">
+		<ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
+	</PropertyGroup>
+
 	<!-- This target is replaced by GitInfo when restored. Allows Versions.targets to rely on it before restore. -->
 	<Target Name="GitVersion" />
 	<Target Name="GitInfo" />
