@@ -380,6 +380,12 @@ public abstract class ODataEntityController<TEntity> : ODataController, IHonuODa
 
     public virtual async Task<IActionResult> CreateRef([FromBody] Uri link, CancellationToken cancellationToken)
     {
+        // e.g. a relative @odata.id without @odata.context: the reader rejects it and link stays null
+        if (link == null || !ModelState.IsValid)
+        {
+            return InvalidRequestBody();
+        }
+
         var (entity, navigation, error) = await ResolveRefTargetAsync(cancellationToken);
         if (error != null)
         {

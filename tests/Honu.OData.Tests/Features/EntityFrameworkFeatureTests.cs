@@ -199,4 +199,28 @@ public sealed class EntityFrameworkFeatureTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.NoContent, status);
         Assert.Equal(2, Count(await GetJsonAsync($"odata/crm/Companies({acmeId})/Contacts")));
     }
+
+    [Fact]
+    public async Task Relative_reference_needs_the_context_annotation()
+    {
+        int petrId = await IdOfAsync("Contacts?$filter=FirstName eq 'Petr'");
+        int vipId = await IdOfAsync("Tags?$filter=Name eq 'VIP'");
+        string url = $"odata/crm/Contacts({petrId})/Tags/$ref";
+
+        // without @odata.context a relative @odata.id can not be resolved: 400 with the reason, not 500
+        var (status, body) = await SendAsync(HttpMethod.Post, url, new Dictionary<string, object> { ["@odata.id"] = $"Tags({vipId})" });
+        Assert.Equal(HttpStatusCode.BadRequest, status);
+        Assert.Equal("InvalidRequestBody", body.GetProperty("error").GetProperty("code").GetString());
+        Assert.Contains("odata.context", body.GetProperty("error").GetProperty("message").GetString());
+        Assert.Equal(1, Count(await GetJsonAsync($"odata/crm/Contacts({petrId})/Tags")));
+
+        // with it, the relative URI is resolved against the service root
+        (status, _) = await SendAsync(HttpMethod.Post, url, new Dictionary<string, object>
+        {
+            ["@odata.context"] = $"{_client.BaseAddress}odata/crm/$metadata#$ref",
+            ["@odata.id"] = $"Tags({vipId})",
+        });
+        Assert.Equal(HttpStatusCode.NoContent, status);
+        Assert.Equal(2, Count(await GetJsonAsync($"odata/crm/Contacts({petrId})/Tags")));
+    }
 }

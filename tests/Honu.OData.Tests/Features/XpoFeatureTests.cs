@@ -62,4 +62,29 @@ public sealed class XpoFeatureTests : IAsyncLifetime
         Assert.DoesNotContain("GCRecord", metadata);
         Assert.DoesNotContain("OptimisticLockField", metadata);
     }
+
+    [Fact]
+    public async Task Relative_reference_needs_the_context_annotation()
+    {
+        var (_, warehouse) = await _client.SendJsonAsync(HttpMethod.Post, "odata/inventory/Warehouses", new { Name = "Main" });
+        var (_, item) = await _client.SendJsonAsync(HttpMethod.Post, "odata/inventory/StockItems", new { Quantity = 7 });
+        int warehouseId = warehouse.GetProperty("Oid").GetInt32();
+        int itemId = item.GetProperty("Oid").GetInt32();
+        string url = $"odata/inventory/Warehouses({warehouseId})/Items/$ref";
+
+        // without @odata.context a relative @odata.id can not be resolved: 400 with the reason, not 500
+        var (status, body) = await _client.SendJsonAsync(HttpMethod.Post, url, new Dictionary<string, object> { ["@odata.id"] = $"StockItems({itemId})" });
+        Assert.Equal(HttpStatusCode.BadRequest, status);
+        Assert.Equal("InvalidRequestBody", body.GetProperty("error").GetProperty("code").GetString());
+        Assert.Equal(0, (await _client.GetJsonAsync($"odata/inventory/Warehouses({warehouseId})/Items")).Count());
+
+        // with it, the relative URI is resolved against the service root
+        (status, _) = await _client.SendJsonAsync(HttpMethod.Post, url, new Dictionary<string, object>
+        {
+            ["@odata.context"] = $"{_client.BaseAddress}odata/inventory/$metadata#$ref",
+            ["@odata.id"] = $"StockItems({itemId})",
+        });
+        Assert.Equal(HttpStatusCode.NoContent, status);
+        Assert.Equal(1, (await _client.GetJsonAsync($"odata/inventory/Warehouses({warehouseId})/Items")).Count());
+    }
 }

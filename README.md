@@ -16,6 +16,15 @@ model, database and route prefix.
 Documentation: [wiki](https://github.com/honu-dotnet/Honu.OData/wiki) – [getting started](https://github.com/honu-dotnet/Honu.OData/wiki/Getting-Started), [endpoints](https://github.com/honu-dotnet/Honu.OData/wiki/Endpoints),
 [customization](https://github.com/honu-dotnet/Honu.OData/wiki/Customization), [contracts](https://github.com/honu-dotnet/Honu.OData/wiki/Contracts), [samples](https://github.com/honu-dotnet/Honu.OData/wiki/Samples).
 
+## Install
+
+The packages are in preview:
+
+```
+dotnet add package Honu.OData.Xpo --prerelease
+dotnet add package Honu.OData.EntityFrameworkCore --prerelease
+```
+
 ## Usage
 
 ```csharp
